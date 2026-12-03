@@ -565,6 +565,7 @@ def _load_state(plugins: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
             raise Refused(f"state {sp} unreadable ({e}); move it aside to re-import from settings") from e
         st.setdefault("overrides", {})
         st.setdefault("plugins", {})
+        adopt_settings_keys(st)
         return st
     # first run: import the current projection, never overwrite it
     try:
@@ -579,6 +580,22 @@ def _load_state(plugins: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
     }
     save_state(st)
     return st
+
+
+def adopt_settings_keys(st: dict[str, Any]) -> None:
+    """Import skillOverrides keys found only in settings (a hand edit) into state instead of dropping them (#2).
+
+    A key in both keeps the state value (state wins). Caller holds locked()."""
+    try:
+        _, obj = read_settings(real_settings())
+    except Refused:
+        return
+    have = obj.get("skillOverrides")
+    extra = {k: v for k, v in (have if isinstance(have, dict) else {}).items() if k not in st["overrides"] and v in STATES}
+    if extra:
+        st["overrides"].update(extra)
+        save_state(st)
+        warn(f"adopted {len(extra)} skillOverrides key(s) found only in settings: {', '.join(sorted(extra))}")
 
 
 def legacy_overrides() -> Any:
@@ -733,7 +750,7 @@ def cmd_list(a: argparse.Namespace) -> int:
     w = World(a.days, a.refresh, a.with_store)
     if a.json:
         cur, after = totals(w)
-        print(json.dumps({"skills": rows(w), "tokens": {"current": cur, "recommended": after}}, ensure_ascii=False))
+        print(json.dumps({"skills": rows(w), "tokens": {"current": cur, "recommended": after}, "stale": stale(w)}, ensure_ascii=False))
     else:
         print(table(w))
     return 0
@@ -741,8 +758,12 @@ def cmd_list(a: argparse.Namespace) -> int:
 
 def cmd_set(a: argparse.Namespace) -> int:
     state = ALIASES.get(a.state, a.state)
-    if ":" in a.name:
-        raise Refused(f"{a.name} is a plugin skill: use 'skills-map plugin {a.name.split(':')[0]} on|off'", 2)
+    if ":" in a.name:  # Claude Code 2.1.334 applies no user skillOverrides to marketplace plugin skills (#2)
+        raise Refused(
+            f"{a.name} is a plugin skill: Claude Code ignores per-skill overrides for plugin skills; "
+            f"use 'skills-map plugin {a.name.split(':')[0]} on|off'",
+            2,
+        )
     w = World()
     s = w.by_name.get(a.name)
     if s is None or s["plugin"]:
@@ -825,9 +846,40 @@ def drift(w: World) -> list[str]:
     return out
 
 
+def stale(w: World) -> list[str]:
+    """Saved overrides with no effect: plugin-prefixed keys, or no flat skill of that name (#2). Not drift: sync ignores them."""
+    flat = {s["name"] for s in w.flat()}
+    out = []
+    for k in sorted(w.state["overrides"]):
+        if ":" in k:
+            out.append(f"skillOverrides.{k}: plugin skill key, ignored by Claude Code (plugin skills follow plugin on/off only)")
+        elif k not in flat:
+            out.append(f"skillOverrides.{k}: no skill {k} in {cfg_dir() / 'skills'} (renamed or removed? bundled/project skills also show here)")
+    return out
+
+
 def cmd_status(a: argparse.Namespace) -> int:
-    d = drift(World())
-    print(json.dumps({"drift": d}) if a.json else ("\n".join(d) if d else "no drift"))
+    w = World()
+    d, s = drift(w), stale(w)
+    if a.json:
+        print(json.dumps({"drift": d, "stale": s}))
+        return 0
+    print("\n".join(d) if d else "no drift")
+    if s:
+        print("\n".join(["no-effect overrides ('skills-map forget <key>' removes one):", *s]))
+    return 0
+
+
+def cmd_forget(a: argparse.Namespace) -> int:
+    st = load_state(None)
+    missing = [k for k in a.keys if k not in st["overrides"]]
+    if missing:
+        raise Refused(f"no saved override: {', '.join(missing)}", 2)
+    old = copy.deepcopy(st)
+    for k in a.keys:
+        del st["overrides"][k]
+    commit(st, old)
+    print(f"forgot {len(a.keys)} override(s) ({timing_note()})")
     return 0
 
 
@@ -853,7 +905,7 @@ def cmd_project(a: argparse.Namespace) -> int:
 
     main() returns before this when there is no state file and nothing to migrate (skills-map never used);
     a legacy settings.local.json skillOverrides is imported into a new state and projected (#2488)."""
-    want = load_state(None)["overrides"]
+    want = load_state(None)["overrides"]  # adopts settings-only keys, so a hand edit is never dropped (#2)
     _, obj = read_settings(real_settings())
     if (obj.get("skillOverrides") or {}) == want:
         return 0  # silent no-op: runs every setup/session
@@ -936,6 +988,9 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_status)
     sub.add_parser("sync", help="rewrite settings/plugins from state (state wins)").set_defaults(fn=cmd_sync)
     sub.add_parser("project", help="rewrite settings skillOverrides from state only").set_defaults(fn=cmd_project)
+    p = sub.add_parser("forget", help="drop saved overrides from state and settings (see status)")
+    p.add_argument("keys", nargs="+")
+    p.set_defaults(fn=cmd_forget)
     p = sub.add_parser("_info")
     p.add_argument("name")
     p.set_defaults(fn=cmd_info)
@@ -951,10 +1006,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             a = ap.parse_args(["list"])
     try:
-        resolve_account(write=a.cmd in ("set", "plugin", "apply", "sync", "project"))
+        resolve_account(write=a.cmd in ("set", "plugin", "apply", "sync", "project", "forget"))
         if a.cmd == "project" and not state_path().exists() and not legacy_overrides():
             return 0  # never used: skip locked(), which would mkdir ~/.config/skills-map on every SessionStart
-        if a.cmd in ("set", "plugin", "apply", "sync", "project"):  # whole state read-modify-write under one lock
+        if a.cmd in ("set", "plugin", "apply", "sync", "project", "forget"):  # whole state read-modify-write under one lock
             with locked():
                 return int(a.fn(a))
         return int(a.fn(a))
