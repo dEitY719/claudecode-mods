@@ -629,14 +629,18 @@ def commit(st: dict[str, Any], old: dict[str, Any]) -> None:
     shortcut: no journal file. A crash between the two writes is caught by
     'status' as drift and converged by 'sync' (F-10); add a journal if that proves too coarse.
     """
-    save_state(st)
     was, now = old["overrides"], st["overrides"]
     touched = frozenset(k for k in was.keys() | now.keys() if was.get(k) != now.get(k))
+    if gone := sorted(k for k in was if k not in now):
+        st["pending_removal"] = gone  # a crash before the projection must not let 'project' re-adopt these
+    save_state(st)
     try:
         write_overrides(now, adopt_into=st, touched=touched)
     except Exception:
         save_state(old)
         raise
+    if st.pop("pending_removal", None) is not None:
+        save_state(st)
 
 
 # --- model -------------------------------------------------------------------
@@ -926,8 +930,13 @@ def cmd_project(a: argparse.Namespace) -> int:
     st = load_state(None)
     _, obj = read_settings(real_settings())
     if (obj.get("skillOverrides") or {}) == st["overrides"]:
+        if st.pop("pending_removal", None) is not None:  # the projection landed before the crash
+            save_state(st)
         return 0  # silent no-op: runs every setup/session
-    write_overrides(st["overrides"], adopt_into=st)  # a hand-added key is adopted, never dropped (#2)
+    # a hand-added key is adopted, never dropped (#2); one an interrupted forget removed stays removed
+    write_overrides(st["overrides"], adopt_into=st, touched=frozenset(st.get("pending_removal", ())))
+    if st.pop("pending_removal", None) is not None:
+        save_state(st)
     print(f"projected {len(st['overrides'])} skillOverrides into {settings_path()}")
     return 0
 
