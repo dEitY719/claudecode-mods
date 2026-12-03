@@ -429,7 +429,7 @@ def test_failed_projection_rolls_state_back(e: Env, monkeypatch: pytest.MonkeyPa
     old = {"version": 1, "overrides": {"foo": "on"}, "plugins": {}}
     sm.save_state(old)
 
-    def boom(_: object) -> None:
+    def boom(*_: object, **__: object) -> None:
         raise sm.Refused("disk full")
 
     monkeypatch.setattr(sm, "write_overrides", boom)
@@ -603,12 +603,13 @@ def test_project_adopts_settings_only_keys_instead_of_dropping(e: Env) -> None:
 def test_status_shows_no_effect_overrides_and_forget_clears_them(e: Env) -> None:
     assert e.run("set", "foo", "name-only").returncode == 0
     e.target.write_text('{"skillOverrides": {"foo": "name-only", "p1:x": "off", "gone": "off"}}\n')
+    assert e.run("project").returncode == 0  # adopts p1:x and gone
     r = e.run("status")
     assert r.returncode == 0, r.stderr
     assert r.stdout.startswith("no drift")  # adopted keys are not drift
     assert "skillOverrides.p1:x: plugin skill key" in r.stdout
     assert "skillOverrides.gone: no skill gone" in r.stdout
-    assert "foo" not in r.stdout.split("no-effect", 1)[1]
+    assert "foo" not in r.stdout.split("overrides to check", 1)[1]
     j = json.loads(e.run("status", "--json").stdout)
     assert j["drift"] == [] and len(j["stale"]) == 2
     assert len(json.loads(e.run("list", "--json").stdout)["stale"]) == 2
@@ -616,7 +617,7 @@ def test_status_shows_no_effect_overrides_and_forget_clears_them(e: Env) -> None
     r = e.run("forget", "p1:x", "gone")
     assert r.returncode == 0 and "forgot 2" in r.stdout, r.stderr
     assert json.loads(e.target.read_text())["skillOverrides"] == {"foo": "name-only"}
-    assert "no-effect" not in e.run("status").stdout
+    assert "overrides to check" not in e.run("status").stdout
     r = e.run("forget", "nope")
     assert r.returncode == 2 and "no saved override: nope" in r.stderr
     assert e.run("set", "bar", "off").returncode == 0
@@ -624,12 +625,39 @@ def test_status_shows_no_effect_overrides_and_forget_clears_them(e: Env) -> None
     assert r.returncode == 0 and "forgot 1" in r.stdout, r.stderr
 
 
+def test_reads_never_adopt_and_status_shows_settings_only_key_as_drift(e: Env) -> None:
+    assert e.run("set", "foo", "off").returncode == 0
+    e.target.write_text('{"skillOverrides": {"foo": "off", "bar": "name-only"}}\n')
+    state = next((e.tmp / "xdg-config/skills-map").glob("state-*.json"))
+    before = digest(state, e.target)
+    for args in (("list",), ("list", "--json"), ("status",), ("status", "--json"), ("recommend",)):
+        r = e.run(*args)
+        assert r.returncode == 0 and "adopted" not in r.stderr, (args, r.stderr)
+    assert digest(state, e.target) == before
+    assert "skillOverrides.bar: settings=name-only state=None" in e.run("status").stdout
+    assert e.run("sync").returncode == 0  # sync: state wins, drops the settings-only key
+    assert json.loads(e.target.read_text())["skillOverrides"] == {"foo": "off"}
+
+
+def test_set_keeps_hand_added_key_and_forget_does_not_readopt(e: Env) -> None:
+    assert e.run("set", "foo", "off").returncode == 0
+    e.target.write_text('{"skillOverrides": {"foo": "off", "bar": "name-only"}}\n')
+    r = e.run("set", "baz", "off")  # a write between the hand edit and the next project
+    assert r.returncode == 0 and "adopted 1" in r.stderr, r.stderr
+    assert json.loads(e.target.read_text())["skillOverrides"] == {"bar": "name-only", "baz": "off", "foo": "off"}
+    r = e.run("set", "foo", "on")  # the key this command changes is not reported as "state wins"
+    assert r.returncode == 0 and "state wins" not in r.stderr, r.stderr
+    r = e.run("forget", "bar")
+    assert r.returncode == 0 and "adopted" not in r.stderr, r.stderr
+    assert "bar" not in json.loads(e.target.read_text())["skillOverrides"]
+
+
 def test_project_adopts_alias_warns_on_unknown_and_on_reverted_value(e: Env) -> None:
     assert e.run("set", "foo", "off").returncode == 0
     e.target.write_text('{"skillOverrides": {"foo": "on", "bar": "user-only", "junk": "hidden"}}\n')
     r = e.run("project")
     assert r.returncode == 0, r.stderr
-    assert "unknown value" in r.stderr and "junk" in r.stderr
+    assert "unknown value" in r.stderr and "junk" in r.stderr and "bar" not in next(ln for ln in r.stderr.splitlines() if "state wins" in ln)
     assert "state wins" in r.stderr and "foo" in r.stderr
     assert json.loads(e.target.read_text())["skillOverrides"] == {"bar": "user-invocable-only", "foo": "off"}
 
