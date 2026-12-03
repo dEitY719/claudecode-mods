@@ -1014,10 +1014,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             a = ap.parse_args(["list"])
     try:
-        resolve_account(write=a.cmd in ("set", "plugin", "apply", "sync", "project", "forget"))
+        writes = a.cmd in ("set", "plugin", "apply", "sync", "project", "forget")
+        resolve_account(write=writes)
         if a.cmd == "project" and not state_path().exists() and not legacy_overrides():
             return 0  # never used: skip locked(), which would mkdir ~/.config/skills-map on every SessionStart
-        if a.cmd in ("set", "plugin", "apply", "sync", "project", "forget"):  # whole state read-modify-write under one lock
+        if writes:  # whole state read-modify-write under one lock
             with locked():
                 return int(a.fn(a))
         return int(a.fn(a))
