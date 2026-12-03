@@ -666,3 +666,18 @@ def test_set_on_plugin_skill_explains_claude_code_ignores_it(e: Env) -> None:
     e.listing()
     r = e.run("set", "p1:x", "name-only")
     assert r.returncode == 2 and "ignores per-skill overrides" in r.stderr and "plugin p1 on|off" in r.stderr
+
+
+def test_project_completes_an_interrupted_forget_instead_of_readopting(e: Env) -> None:
+    assert e.run("set", "foo", "off").returncode == 0
+    assert e.run("set", "bar", "off").returncode == 0
+    # crash inside 'forget bar': state saved (with its pending removal), settings not yet rewritten
+    state = next((e.tmp / "xdg-config/skills-map").glob("state-*.json"))
+    st = json.loads(state.read_text())
+    del st["overrides"]["bar"]
+    st["pending_removal"] = ["bar"]
+    state.write_text(json.dumps(st))
+    r = e.run("project")
+    assert r.returncode == 0 and "adopted" not in r.stderr, r.stderr
+    assert json.loads(e.target.read_text())["skillOverrides"] == {"foo": "off"}
+    assert "pending_removal" not in json.loads(state.read_text())
