@@ -591,7 +591,11 @@ def adopt_settings_keys(st: dict[str, Any]) -> None:
     except Refused:
         return
     have = obj.get("skillOverrides")
-    extra = {k: v for k, v in (have if isinstance(have, dict) else {}).items() if k not in st["overrides"] and v in STATES}
+    new = {k: v for k, v in (have if isinstance(have, dict) else {}).items() if k not in st["overrides"]}
+    canon = {k: ALIASES.get(v, v) for k, v in new.items() if isinstance(v, str)}  # "user-only" is what the UI shows
+    extra = {k: v for k, v in canon.items() if v in STATES}
+    if bad := sorted(set(new) - set(extra)):
+        warn(f"not adopting skillOverrides key(s) with an unknown value (the next project drops them): {', '.join(bad)}")
     if extra:
         st["overrides"].update(extra)
         save_state(st)
@@ -872,14 +876,15 @@ def cmd_status(a: argparse.Namespace) -> int:
 
 def cmd_forget(a: argparse.Namespace) -> int:
     st = load_state(None)
-    missing = [k for k in a.keys if k not in st["overrides"]]
+    keys = list(dict.fromkeys(a.keys))  # 'forget x x' must not KeyError on the second del
+    missing = [k for k in keys if k not in st["overrides"]]
     if missing:
         raise Refused(f"no saved override: {', '.join(missing)}", 2)
     old = copy.deepcopy(st)
-    for k in a.keys:
+    for k in keys:
         del st["overrides"][k]
     commit(st, old)
-    print(f"forgot {len(a.keys)} override(s) ({timing_note()})")
+    print(f"forgot {len(keys)} override(s) ({timing_note()})")
     return 0
 
 
@@ -905,10 +910,13 @@ def cmd_project(a: argparse.Namespace) -> int:
 
     main() returns before this when there is no state file and nothing to migrate (skills-map never used);
     a legacy settings.local.json skillOverrides is imported into a new state and projected (#2488)."""
-    want = load_state(None)["overrides"]  # adopts settings-only keys, so a hand edit is never dropped (#2)
+    want = load_state(None)["overrides"]  # adopts settings-only keys, so a hand-added key is never dropped (#2)
     _, obj = read_settings(real_settings())
-    if (obj.get("skillOverrides") or {}) == want:
+    have = obj.get("skillOverrides") or {}
+    if have == want:
         return 0  # silent no-op: runs every setup/session
+    if isinstance(have, dict) and (changed := sorted(k for k in want if k in have and have[k] != want[k])):
+        warn(f"settings value(s) differ from saved state, state wins ('skills-map set' to change): {', '.join(changed)}")
     write_overrides(want)
     print(f"projected {len(want)} skillOverrides into {settings_path()}")
     return 0

@@ -619,6 +619,19 @@ def test_status_shows_no_effect_overrides_and_forget_clears_them(e: Env) -> None
     assert "no-effect" not in e.run("status").stdout
     r = e.run("forget", "nope")
     assert r.returncode == 2 and "no saved override: nope" in r.stderr
+    assert e.run("set", "bar", "off").returncode == 0
+    r = e.run("forget", "bar", "bar")  # duplicate key: no KeyError traceback
+    assert r.returncode == 0 and "forgot 1" in r.stdout, r.stderr
+
+
+def test_project_adopts_alias_warns_on_unknown_and_on_reverted_value(e: Env) -> None:
+    assert e.run("set", "foo", "off").returncode == 0
+    e.target.write_text('{"skillOverrides": {"foo": "on", "bar": "user-only", "junk": "hidden"}}\n')
+    r = e.run("project")
+    assert r.returncode == 0, r.stderr
+    assert "unknown value" in r.stderr and "junk" in r.stderr
+    assert "state wins" in r.stderr and "foo" in r.stderr
+    assert json.loads(e.target.read_text())["skillOverrides"] == {"bar": "user-invocable-only", "foo": "off"}
 
 
 def test_set_on_plugin_skill_explains_claude_code_ignores_it(e: Env) -> None:
