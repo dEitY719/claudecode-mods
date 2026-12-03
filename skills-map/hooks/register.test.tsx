@@ -908,3 +908,12 @@ test('F-3 an engine failure on session.start does not block the session', async 
   expect(seen).toEqual(['project'])
   expect(r).toEqual({ cwd: '/x' })
 })
+
+test('#2: saved overrides with no effect show in the pane warning', async ($, on) => {
+  world(on, true, { ...LIST, stale: ['skillOverrides.gh:pr: plugin skill key, ignored by Claude Code'] } as any)
+  mock.store(on)
+  await run($)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /1 saved override with no effect/ })).toBeDefined()
+  await ui.unmount()
+})

@@ -583,3 +583,45 @@ def test_table_header_names_the_account(e: Env) -> None:
     r = e.run("list")
     assert r.returncode == 0, r.stderr
     assert str(e.cfg) in r.stdout.splitlines()[0]
+
+
+def test_project_adopts_settings_only_keys_instead_of_dropping(e: Env) -> None:
+    # #2: a hand edit to settings.json used to vanish on the next SessionStart 'project'.
+    assert e.run("set", "foo", "off").returncode == 0
+    e.target.write_text('{"skillOverrides": {"foo": "on", "bar": "name-only", "p1:x": "name-only", "junk": 7}}\n')
+    r = e.run("project")
+    assert r.returncode == 0, r.stderr
+    assert "adopted 2" in r.stderr and "bar" in r.stderr and "p1:x" in r.stderr
+    ov = json.loads(e.target.read_text())["skillOverrides"]
+    assert ov == {"bar": "name-only", "foo": "off", "p1:x": "name-only"}  # state wins on foo
+    state = json.loads(next((e.tmp / "xdg-config/skills-map").glob("state-*.json")).read_text())
+    assert state["overrides"]["p1:x"] == "name-only"
+    r = e.run("project")
+    assert r.returncode == 0 and r.stdout == "" and "adopted" not in r.stderr  # now silent
+
+
+def test_status_shows_no_effect_overrides_and_forget_clears_them(e: Env) -> None:
+    assert e.run("set", "foo", "name-only").returncode == 0
+    e.target.write_text('{"skillOverrides": {"foo": "name-only", "p1:x": "off", "gone": "off"}}\n')
+    r = e.run("status")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("no drift")  # adopted keys are not drift
+    assert "skillOverrides.p1:x: plugin skill key" in r.stdout
+    assert "skillOverrides.gone: no skill gone" in r.stdout
+    assert "foo" not in r.stdout.split("no-effect", 1)[1]
+    j = json.loads(e.run("status", "--json").stdout)
+    assert j["drift"] == [] and len(j["stale"]) == 2
+    assert len(json.loads(e.run("list", "--json").stdout)["stale"]) == 2
+    assert e.run("sync").returncode == 0  # stale keys never make sync fail
+    r = e.run("forget", "p1:x", "gone")
+    assert r.returncode == 0 and "forgot 2" in r.stdout, r.stderr
+    assert json.loads(e.target.read_text())["skillOverrides"] == {"foo": "name-only"}
+    assert "no-effect" not in e.run("status").stdout
+    r = e.run("forget", "nope")
+    assert r.returncode == 2 and "no saved override: nope" in r.stderr
+
+
+def test_set_on_plugin_skill_explains_claude_code_ignores_it(e: Env) -> None:
+    e.listing()
+    r = e.run("set", "p1:x", "name-only")
+    assert r.returncode == 2 and "ignores per-skill overrides" in r.stderr and "plugin p1 on|off" in r.stderr

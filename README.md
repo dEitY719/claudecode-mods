@@ -38,6 +38,15 @@ On each main-thread response that read or wrote the prompt cache, cache-watch wr
 
 `ttlSec` is 3600 when `ENABLE_PROMPT_CACHING_1H=1`, else 300. Old session files are not pruned.
 
+## skills-map plugin skills and saved overrides
+
+Claude Code (checked on 2.1.334) applies no per-skill `skillOverrides` to marketplace plugin skills: they
+follow the plugin's on/off only. So plugin skill rows offer plugin on/off, not the four states.
+
+`project` (run on session start) keeps `skillOverrides` keys found only in `settings.json`: it adopts them
+into its state instead of dropping them. `skills-map status` lists saved overrides with no effect (plugin
+skill keys, skills renamed or removed by an update); `skills-map forget <key>...` removes them.
+
 ## skills-map pin sources
 
 Skills referenced by other skills, agents or job manifests are pinned (kept visible).

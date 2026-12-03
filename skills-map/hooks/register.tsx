@@ -8,7 +8,7 @@ import type { PaneFilter, SkillRow, SkillsView } from '../types'
 // PATH reaches only the Bash tool's shell); settings are never written here.
 const PANE = 'skills-map'
 const STATES = ['on', 'name-only', 'user-only', 'off'] as const
-const VERBS = new Set(['list', 'set', 'plugin', 'recommend', 'apply', 'status', 'sync'])
+const VERBS = new Set(['list', 'set', 'plugin', 'recommend', 'apply', 'status', 'sync', 'forget'])
 const NOTE = 'Flat skill changes in settings.json apply in the running session; custom settings and plugin timing may vary.'
 const MAX_RECORDS = 500
 const EMPTY: SkillsView = { skills: [], tokens: { current: 0, recommended: 0 }, recommend: '', error: '', warning: '' }
@@ -28,6 +28,8 @@ export const STATE_HELP = [
   'user-only  Hidden from Claude. You can still run it with /name. Saves tokens.',
   'off        Disabled. Neither you nor Claude can run it.',
 ] as const
+// #2: Claude Code applies no per-skill override to plugin skills, so plugin rows offer the plugin's on/off only.
+const PLUGIN_HELP = 'Plugin skills: Claude Code applies only the plugin on/off (plugins tab); per-skill states are not supported yet.'
 const PIN_HELP = [
   'Pinned: other skills call this one, so it is kept visible to Claude.',
   'Hiding it (user-only) would break them.',
@@ -79,7 +81,9 @@ async function load($: any): Promise<SkillsView> {
   if (list.exitCode !== 0) return { ...EMPTY, error: output(list) }
   try {
     const j = JSON.parse(list.stdout)
-    return { skills: j.skills, tokens: j.tokens, recommend: output(rec), error: '', warning: warning(list) || warning(rec) }
+    // #2: saved overrides with no effect (plugin keys, renamed skills) are shown, never dropped silently.
+    const stale = Array.isArray(j.stale) && j.stale.length ? `${count(j.stale.length, 'saved override')} with no effect ('/skills-map status', '/skills-map forget <key>'):\n${j.stale.join('\n')}` : ''
+    return { skills: j.skills, tokens: j.tokens, recommend: output(rec), error: '', warning: [warning(list) || warning(rec), stale].filter(Boolean).join('\n') }
   } catch {
     return { ...EMPTY, error: 'engine printed no JSON' }
   }
@@ -475,6 +479,7 @@ export const register: Register = on => {
             {STATE_HELP.map(line => (
               <Text key={`help:${line.split(' ')[0]}`}>{line}</Text>
             ))}
+            <Text dimColor>{PLUGIN_HELP}</Text>
             <Box key="rec-head" flexDirection="row">
               <Text weight="bold" color="suggestion">Recommended</Text>
               {!recs.size
