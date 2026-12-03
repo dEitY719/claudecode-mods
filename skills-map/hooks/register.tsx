@@ -74,7 +74,7 @@ async function engine($: any, args: string[], withStore = false, timeoutMs = 120
 const output = (r: Run) =>
   r.exitCode === 0 ? r.stdout.trim() : (r.stderr || r.stdout).trim() || `exit ${r.exitCode}`
 const tokensLine = (v: SkillsView) => `tokens ~${v.tokens.current} now, ~${v.tokens.recommended} recommended`
-const warning = (r: Run) => r.stderr.split('\n').filter(line => /(?:store .* unreadable|live records unreadable|adopted \d+ skillOverrides|not adopting skillOverrides)/.test(line)).join('\n')
+const warning = (r: Run) => r.stderr.split('\n').filter(line => /(?:store .* unreadable|live records unreadable)/.test(line)).join('\n')
 
 async function load($: any): Promise<SkillsView> {
   const [list, rec] = await Promise.all([engine($, ['list', '--json'], true), engine($, ['recommend'], true)])
@@ -82,7 +82,7 @@ async function load($: any): Promise<SkillsView> {
   try {
     const j = JSON.parse(list.stdout)
     // #2: saved overrides with no effect (plugin keys, renamed skills) are shown, never dropped silently.
-    const stale = Array.isArray(j.stale) && j.stale.length ? `${count(j.stale.length, 'saved override')} with no effect ('/skills-map status', '/skills-map forget <key>'):\n${j.stale.join('\n')}` : ''
+    const stale = Array.isArray(j.stale) && j.stale.length ? `${count(j.stale.length, 'saved override')} to check: may have no effect ('/skills-map status'; '/skills-map forget <key>' removes one):\n${j.stale.join('\n')}` : ''
     return { skills: j.skills, tokens: j.tokens, recommend: output(rec), error: '', warning: [warning(list) || warning(rec), stale].filter(Boolean).join('\n') }
   } catch {
     return { ...EMPTY, error: 'engine printed no JSON' }

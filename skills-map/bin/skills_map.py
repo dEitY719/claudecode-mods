@@ -522,11 +522,18 @@ def before_replace(p: Path) -> None:
     """Test seam: runs between the conflict re-check read and os.replace."""
 
 
-def write_overrides(overrides: dict[str, str]) -> None:
-    """Project overrides into the settings file: atomic, conflict-checked, other keys preserved (NF-1)."""
+def write_overrides(
+    overrides: dict[str, str], adopt_into: dict[str, Any] | None = None, touched: frozenset[str] = frozenset()
+) -> None:
+    """Project overrides into the settings file: atomic, conflict-checked, other keys preserved (NF-1).
+
+    adopt_into (a state): first adopt settings-only keys into it, from the same read the conflict check uses (#2)."""
     p = real_settings()
     for _ in range(3):  # first try + 2 retries
         raw, obj = read_settings(p)
+        if adopt_into is not None:
+            adopt_settings_keys(adopt_into, obj.get("skillOverrides"), touched)
+            overrides = adopt_into["overrides"]
         if overrides:
             obj["skillOverrides"] = dict(sorted(overrides.items()))
         else:
@@ -565,7 +572,6 @@ def _load_state(plugins: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
             raise Refused(f"state {sp} unreadable ({e}); move it aside to re-import from settings") from e
         st.setdefault("overrides", {})
         st.setdefault("plugins", {})
-        adopt_settings_keys(st)
         return st
     # first run: import the current projection, never overwrite it
     try:
@@ -575,29 +581,34 @@ def _load_state(plugins: dict[str, dict[str, Any]] | None) -> dict[str, Any]:
     ov = obj["skillOverrides"] if "skillOverrides" in obj else legacy_overrides()
     st = {
         "version": 1,
-        "overrides": {k: v for k, v in (ov if isinstance(ov, dict) else {}).items() if v in STATES},
+        "overrides": valid_overrides(ov)[0],
         "plugins": {n: p["enabled"] for n, p in (plugins or {}).items()},
     }
     save_state(st)
     return st
 
 
-def adopt_settings_keys(st: dict[str, Any]) -> None:
+def valid_overrides(raw: Any) -> tuple[dict[str, str], list[str]]:
+    """(overrides with a known value, "user-only" -> canonical; keys dropped for an unknown value)."""
+    d = raw if isinstance(raw, dict) else {}
+    ok = {k: ALIASES.get(v, v) for k, v in d.items() if isinstance(v, str) and ALIASES.get(v, v) in STATES}
+    return ok, sorted(set(d) - set(ok))
+
+
+def adopt_settings_keys(st: dict[str, Any], have: Any, touched: frozenset[str] = frozenset()) -> None:
     """Import skillOverrides keys found only in settings (a hand edit) into state instead of dropping them (#2).
 
-    A key in both keeps the state value (state wins). Caller holds locked()."""
-    try:
-        _, obj = read_settings(real_settings())
-    except Refused:
-        return
-    have = obj.get("skillOverrides")
-    new = {k: v for k, v in (have if isinstance(have, dict) else {}).items() if k not in st["overrides"]}
-    canon = {k: ALIASES.get(v, v) for k, v in new.items() if isinstance(v, str)}  # "user-only" is what the UI shows
-    extra = {k: v for k, v in canon.items() if v in STATES}
-    if bad := sorted(set(new) - set(extra)):
-        warn(f"not adopting skillOverrides key(s) with an unknown value (the next project drops them): {', '.join(bad)}")
+    Only write paths call this (project, set/apply/forget via commit), never a read. A key in both keeps the
+    state value (state wins, warned). touched: keys this command itself changed or removed, never re-adopted."""
+    found, bad = valid_overrides(have)
+    cur = st["overrides"]
+    extra = {k: v for k, v in found.items() if k not in cur and k not in touched}
+    if bad := [k for k in bad if k not in cur and k not in touched]:
+        warn(f"dropping skillOverrides key(s) with an unknown value: {', '.join(bad)}")
+    if differ := sorted(k for k, v in found.items() if k in cur and k not in touched and cur[k] != v):
+        warn(f"settings value(s) differ from saved state, state wins ('skills-map set' to change): {', '.join(differ)}")
     if extra:
-        st["overrides"].update(extra)
+        cur.update(extra)
         save_state(st)
         warn(f"adopted {len(extra)} skillOverrides key(s) found only in settings: {', '.join(sorted(extra))}")
 
@@ -619,8 +630,10 @@ def commit(st: dict[str, Any], old: dict[str, Any]) -> None:
     'status' as drift and converged by 'sync' (F-10); add a journal if that proves too coarse.
     """
     save_state(st)
+    was, now = old["overrides"], st["overrides"]
+    touched = frozenset(k for k in was.keys() | now.keys() if was.get(k) != now.get(k))
     try:
-        write_overrides(st["overrides"])
+        write_overrides(now, adopt_into=st, touched=touched)
     except Exception:
         save_state(old)
         raise
@@ -858,7 +871,7 @@ def stale(w: World) -> list[str]:
         if ":" in k:
             out.append(f"skillOverrides.{k}: plugin skill key, ignored by Claude Code (plugin skills follow plugin on/off only)")
         elif k not in flat:
-            out.append(f"skillOverrides.{k}: no skill {k} in {cfg_dir() / 'skills'} (renamed or removed? bundled/project skills also show here)")
+            out.append(f"skillOverrides.{k}: no skill {k} in {cfg_dir() / 'skills'}: renamed or removed? (a bundled or project skill also shows here: keep those)")
     return out
 
 
@@ -870,7 +883,7 @@ def cmd_status(a: argparse.Namespace) -> int:
         return 0
     print("\n".join(d) if d else "no drift")
     if s:
-        print("\n".join(["no-effect overrides ('skills-map forget <key>' removes one):", *s]))
+        print("\n".join(["overrides to check, may have no effect ('skills-map forget <key>' removes one):", *s]))
     return 0
 
 
@@ -910,15 +923,12 @@ def cmd_project(a: argparse.Namespace) -> int:
 
     main() returns before this when there is no state file and nothing to migrate (skills-map never used);
     a legacy settings.local.json skillOverrides is imported into a new state and projected (#2488)."""
-    want = load_state(None)["overrides"]  # adopts settings-only keys, so a hand-added key is never dropped (#2)
+    st = load_state(None)
     _, obj = read_settings(real_settings())
-    have = obj.get("skillOverrides") or {}
-    if have == want:
+    if (obj.get("skillOverrides") or {}) == st["overrides"]:
         return 0  # silent no-op: runs every setup/session
-    if isinstance(have, dict) and (changed := sorted(k for k in want if k in have and have[k] != want[k])):
-        warn(f"settings value(s) differ from saved state, state wins ('skills-map set' to change): {', '.join(changed)}")
-    write_overrides(want)
-    print(f"projected {len(want)} skillOverrides into {settings_path()}")
+    write_overrides(st["overrides"], adopt_into=st)  # a hand-added key is adopted, never dropped (#2)
+    print(f"projected {len(st['overrides'])} skillOverrides into {settings_path()}")
     return 0
 
 

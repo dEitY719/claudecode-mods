@@ -41,11 +41,15 @@ On each main-thread response that read or wrote the prompt cache, cache-watch wr
 ## skills-map plugin skills and saved overrides
 
 Claude Code (checked on 2.1.334) applies no per-skill `skillOverrides` to marketplace plugin skills: they
-follow the plugin's on/off only. So plugin skill rows offer plugin on/off, not the four states.
+follow the plugin's on/off only. So plugin skills get plugin on/off (plugins tab), not the four states.
 
-`project` (run on session start) keeps `skillOverrides` keys found only in `settings.json`: it adopts them
-into its state instead of dropping them. `skills-map status` lists saved overrides with no effect (plugin
-skill keys, skills renamed or removed by an update); `skills-map forget <key>...` removes them.
+The write commands (`project` on session start, `set`, `apply`, `forget`) keep `skillOverrides` keys
+found only in `settings.json`: they adopt them into state instead of dropping them. Read commands
+(`list`, `status`, `recommend`) never write; `status` shows such a key as drift until then, and
+`sync` (state wins) drops it. A changed value or a key deleted from `settings.json` is still
+overwritten from state: change it with `skills-map set` or `skills-map forget <key>...`.
+`skills-map status` lists saved overrides that may have no effect (plugin skill keys, skills renamed
+or removed by an update).
 
 ## skills-map pin sources
 
