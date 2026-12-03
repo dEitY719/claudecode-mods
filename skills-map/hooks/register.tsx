@@ -74,7 +74,7 @@ async function engine($: any, args: string[], withStore = false, timeoutMs = 120
 const output = (r: Run) =>
   r.exitCode === 0 ? r.stdout.trim() : (r.stderr || r.stdout).trim() || `exit ${r.exitCode}`
 const tokensLine = (v: SkillsView) => `tokens ~${v.tokens.current} now, ~${v.tokens.recommended} recommended`
-const warning = (r: Run) => r.stderr.split('\n').filter(line => /(?:store .* unreadable|live records unreadable)/.test(line)).join('\n')
+const warning = (r: Run) => r.stderr.split('\n').filter(line => /(?:store .* unreadable|live records unreadable|adopted \d+ skillOverrides|not adopting skillOverrides)/.test(line)).join('\n')
 
 async function load($: any): Promise<SkillsView> {
   const [list, rec] = await Promise.all([engine($, ['list', '--json'], true), engine($, ['recommend'], true)])
